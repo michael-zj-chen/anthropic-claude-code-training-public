@@ -1,25 +1,56 @@
 import { filterPayments, parseFilters, sortPayments } from "@/data/queries"
-import { exportFilename, toCsv } from "@/lib/csv"
-import { NextRequest } from "next/server"
+import {
+  exportFilename,
+  parseExportColumns,
+  parseExportScope,
+  toCsv,
+} from "@/lib/csv"
+import { NextRequest, NextResponse } from "next/server"
+
+const badRequest = (message: string) =>
+  NextResponse.json({ error: { message } }, { status: 400 })
 
 /**
  * Exports the payments table as CSV.
  *
- * Honors the active filters and reuses the query builder, but the column set
- * and the scope are fixed. Giving ops control over both is NWP-101.
+ * `columns` picks which columns ship, in order; card last four is off by
+ * default. `scope` is `filter` (the active filters, the default) or `all`.
+ * Both are validated before anything else runs. Filtering goes through the
+ * one query builder; the export is never paginated.
  */
 export function GET(request: NextRequest) {
-  const filters = parseFilters(request.nextUrl.searchParams)
+  const params = request.nextUrl.searchParams
+
+  const scope = parseExportScope(params.get("scope"))
+  if (!scope) return badRequest("Scope must be 'filter' or 'all'.")
+
+  const columns = parseExportColumns(params.get("columns"))
+  if (!columns) {
+    return badRequest("Choose at least one column, using only known column names.")
+  }
+
+  const filters = parseFilters(scope === "all" ? new URLSearchParams() : params)
   const rows = sortPayments(
     filterPayments(filters),
     filters.sort,
     filters.direction,
   )
 
-  return new Response(toCsv(rows), {
+  // Only validated values reach the filename: the scope, or a status that
+  // parseFilters has already checked against its allowlist.
+  const { status, merchantId, search, from, to } = filters
+  const narrowed = Boolean(merchantId || search || from || to)
+  const label =
+    status && status !== "all"
+      ? status
+      : narrowed
+        ? "filtered"
+        : "all"
+
+  return new Response(toCsv(rows, columns), {
     headers: {
       "content-type": "text/csv; charset=utf-8",
-      "content-disposition": `attachment; filename="${exportFilename()}"`,
+      "content-disposition": `attachment; filename="${exportFilename(new Date(), label)}"`,
     },
   })
 }

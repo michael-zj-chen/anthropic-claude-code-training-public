@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest"
 import { Payment } from "@/data/types"
-import { EXPORT_COLUMNS, exportFilename, toCsv } from "./csv"
+import {
+  DEFAULT_EXPORT_COLUMNS,
+  EXPORT_COLUMNS,
+  exportFilename,
+  parseExportColumns,
+  parseExportScope,
+  toCsv,
+} from "./csv"
 
 /**
  * The export is the file ops hands to a merchant, so a broken cell is a
@@ -81,5 +88,62 @@ describe("exportFilename", () => {
     expect(exportFilename(new Date("2026-03-14T23:00:00.000Z"))).toBe(
       "payments-2026-03-14.csv",
     )
+  })
+})
+
+describe("column selection (NWP-101)", () => {
+  it("writes a subset of columns in the order requested, not table order", () => {
+    const columns = parseExportColumns("amount,id,currency")
+    expect(columns).toEqual(["amount", "id", "currency"])
+    expect(toCsv([payment], columns!)).toBe(
+      ["amount,id,currency", "$250.00,pay_0001,USD"].join("\n"),
+    )
+  })
+
+  it("leaves card last four out by default", () => {
+    const columns = parseExportColumns(null)
+    expect(columns).toEqual(DEFAULT_EXPORT_COLUMNS)
+    expect(columns).not.toContain("last4")
+
+    const [header, row] = toCsv([payment], columns!).split("\n")
+    expect(header.split(",")).not.toContain("last4")
+    expect(row).not.toContain("4242")
+  })
+
+  it("includes last four only when it is asked for", () => {
+    expect(parseExportColumns("id,last4")).toEqual(["id", "last4"])
+  })
+
+  it("rejects an empty selection rather than producing an empty file", () => {
+    expect(parseExportColumns("")).toBeNull()
+    expect(parseExportColumns(" , ,")).toBeNull()
+  })
+
+  it("rejects any column name that is not on the allowlist", () => {
+    expect(parseExportColumns("id,card_number")).toBeNull()
+    expect(parseExportColumns("id;DROP TABLE payments")).toBeNull()
+  })
+
+  it("drops repeated columns, keeping the first position", () => {
+    expect(parseExportColumns("id,amount,id")).toEqual(["id", "amount"])
+  })
+})
+
+describe("export scope (NWP-101)", () => {
+  it("defaults to the current filter and accepts only filter or all", () => {
+    expect(parseExportScope(null)).toBe("filter")
+    expect(parseExportScope("all")).toBe("all")
+    expect(parseExportScope("everything")).toBeNull()
+  })
+
+  it("puts the scope label in the filename, ahead of the UTC date", () => {
+    const day = new Date("2026-08-13T12:00:00.000Z")
+    expect(exportFilename(day, "disputed")).toBe("payments-disputed-2026-08-13.csv")
+    expect(exportFilename(day, "all")).toBe("payments-all-2026-08-13.csv")
+  })
+
+  it("strips anything but letters, digits and underscores from the label", () => {
+    const day = new Date("2026-08-13T12:00:00.000Z")
+    expect(exportFilename(day, 'x"; evil')).toBe("payments-xevil-2026-08-13.csv")
   })
 })

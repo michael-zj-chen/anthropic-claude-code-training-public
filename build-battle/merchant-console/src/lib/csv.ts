@@ -5,9 +5,9 @@ import { formatMoney } from "./money"
 /**
  * CSV export for the payments table.
  *
- * The column set is fixed. Ops has asked for control over it — that is
- * NWP-101 — but today everyone gets every column, including the card
- * last four, whether or not the file is going to a merchant.
+ * Ops chooses the columns and the scope (NWP-101). Both arrive from the
+ * client, so the route validates them here against an allowlist before they
+ * reach the serializer or the filename.
  */
 
 export const EXPORT_COLUMNS = [
@@ -24,6 +24,45 @@ export const EXPORT_COLUMNS = [
 ] as const
 
 export type ExportColumn = (typeof EXPORT_COLUMNS)[number]
+
+/** Card last four is off unless ops asks for it: these files go to merchants. */
+export const DEFAULT_EXPORT_COLUMNS: readonly ExportColumn[] = EXPORT_COLUMNS.filter(
+  (column) => column !== "last4",
+)
+
+export const EXPORT_SCOPES = ["filter", "all"] as const
+export type ExportScope = (typeof EXPORT_SCOPES)[number]
+
+const isExportColumn = (value: string): value is ExportColumn =>
+  (EXPORT_COLUMNS as readonly string[]).includes(value)
+
+/**
+ * Parse the `columns` query param: a comma-separated list of column names.
+ *
+ * - Absent: the default columns.
+ * - Present: every name must be on the allowlist, order is kept, repeats are
+ *   dropped. An unknown name or an empty selection returns null, which the
+ *   route turns into a 400 rather than an empty or surprising file.
+ */
+export function parseExportColumns(raw: string | null): ExportColumn[] | null {
+  if (raw === null) return [...DEFAULT_EXPORT_COLUMNS]
+
+  const names = raw
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean)
+  if (names.length === 0 || !names.every(isExportColumn)) return null
+
+  return [...new Set(names as ExportColumn[])]
+}
+
+/** Parse the `scope` query param. Absent means the current filter. */
+export function parseExportScope(raw: string | null): ExportScope | null {
+  if (raw === null || raw === "") return "filter"
+  return (EXPORT_SCOPES as readonly string[]).includes(raw)
+    ? (raw as ExportScope)
+    : null
+}
 
 function escapeCell(value: string): string {
   if (/[",\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`
@@ -66,6 +105,15 @@ export function toCsv(
   return [header, ...rows].join("\n")
 }
 
-export function exportFilename(date = new Date()): string {
-  return `payments-${date.toISOString().slice(0, 10)}.csv`
+/**
+ * `payments-<label>-YYYY-MM-DD.csv`, dated in UTC.
+ *
+ * The label must already be validated (a scope or an allowlisted status):
+ * anything else from the client never reaches a filename. Letters, digits
+ * and underscores only, as a last guard on the header it ends up in.
+ */
+export function exportFilename(date = new Date(), label?: string): string {
+  const day = date.toISOString().slice(0, 10)
+  const safe = label?.toLowerCase().replace(/[^a-z0-9_]/g, "")
+  return safe ? `payments-${safe}-${day}.csv` : `payments-${day}.csv`
 }
